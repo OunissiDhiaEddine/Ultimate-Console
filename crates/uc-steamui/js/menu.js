@@ -865,15 +865,16 @@
   let tries = 0;
   /**
    * Tries to hook the Quick Access Menu; cheap once it has worked. The fiber
-   * walk is the heavy part: every other call until the tab is in, then every
-   * fifth (Steam rebuilds the menu when Big Picture restarts) and now and
-   * then for Steam components that weren't mounted yet.
+   * walk is the heavy part: every call until the tab is in (about once a
+   * second), then every fifth (Steam rebuilds the menu when Big Picture
+   * restarts) and now and then for Steam components that weren't mounted
+   * yet. `force`: the menu is opening, look now.
    */
-  function ensure() {
+  function ensure(force) {
     tries++;
     const exportsList = allExports().concat(esmExports);
     const missingKit = Object.keys(KIT).some((k) => !K[k]);
-    const wantScan = !uc.patched ? tries % 2 === 1 : tries % 5 === 0 || (missingKit && tries % 20 === 0);
+    const wantScan = force === true || !uc.patched || tries % 5 === 0 || (missingKit && tries % 20 === 0);
     const holders = wantScan ? scanFibers() : [];
     // Steam's modules: once at the start, then now and then (Big Picture
     // loads more of them) while a building block is still missing.
@@ -884,6 +885,7 @@
     }
     if (!K.menuStore) K.menuStore = findMenuStore();
     uc.found.MenuStore = !!K.menuStore;
+    if (K.menuStore) hookMenuStore(K.menuStore);
     try {
       if (!hookedBy) {
         const fromModule = findIn(
@@ -923,6 +925,65 @@
       problems: uc.problems.slice(),
       diag: Object.assign({}, uc.diag),
     };
+  }
+
+  /**
+   * Looks for the menu again the moment Steam opens it (Steam + A), before
+   * it renders, and once more just after: the first time Big Picture shows
+   * the Quick Access Menu it mounts it then, and a tab added only by the
+   * timer would wait for the next opening to show.
+   */
+  let hookedStore = null;
+  function hookMenuStore(ms) {
+    if (hookedStore === ms) return;
+    hookedStore = ms;
+    const names = new Set();
+    for (let o = ms; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
+      for (const n of Object.getOwnPropertyNames(o)) if (/^(Open|Toggle)(QuickAccess|SideMenu)/.test(n)) names.add(n);
+    }
+    for (const name of names) {
+      let original;
+      try {
+        original = ms[name];
+      } catch (e) {
+        continue;
+      }
+      if (typeof original !== 'function' || original.__ucWrapped) continue;
+      const own = Object.prototype.hasOwnProperty.call(ms, name);
+      const wrapped = function ucMenuOpening(...args) {
+        try {
+          ensure(true);
+        } catch (e) {
+          problem('looking before the menu opened failed', e);
+        }
+        const result = original.apply(this, args);
+        if (!uc.disposed) {
+          for (const ms2 of [60, 250, 700]) {
+            setTimeout(() => {
+              if (uc.disposed) return;
+              try {
+                ensure(true);
+              } catch (e) {
+                /* the timer tries again */
+              }
+            }, ms2);
+          }
+        }
+        return result;
+      };
+      wrapped.__ucWrapped = true;
+      try {
+        ms[name] = wrapped;
+      } catch (e) {
+        continue;
+      }
+      uc.undo.push(() => {
+        if (ms[name] !== wrapped) return;
+        if (own) ms[name] = original;
+        else delete ms[name];
+      });
+    }
+    uc.diag.menuHooks = Array.from(names);
   }
 
   /** Opens the Quick Access Menu on our tab. Returns whether it could. */
@@ -965,18 +1026,24 @@
   // ----------------------------------------------------------------- panel
 
   const CSS = `
-    .uc-root { padding: 0 0 12px; font-size: 14px; }
-    .uc-nav { display: flex; gap: 4px; padding: 4px 12px 8px; }
+    /* Steam's Field reaches out into its parent's padding by
+       --field-negative-horizontal-margin (for its focus highlight); give it
+       that padding, and keep anything wider from spilling past the panel.
+       clip, not hidden: no inner scroller to fight the panel's own. */
+    .uc-root { --field-negative-horizontal-margin: 16px; padding: 0 16px 12px; box-sizing: border-box;
+      width: 100%; max-width: 100%; overflow-x: clip; font-size: 14px; }
+    .uc-nav { display: flex; gap: 4px; padding: 4px 0 8px; }
+    .uc-nav .uc-btn { min-width: 0; }
     .uc-nav .uc-btn { flex: 1; padding: 6px 4px; font-size: 12px; font-weight: 600; }
     .uc-title { text-transform: uppercase; font-size: 11px; font-weight: 700; letter-spacing: .04em;
-      color: #8b929a; padding: 10px 16px 2px; }
+      color: #8b929a; padding: 10px 0 2px; }
     .uc-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
-      padding: 4px 16px; color: #dcdedf; }
+      padding: 4px 0; color: #dcdedf; }
     .uc-line > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
     .uc-dim { color: #8b929a; white-space: nowrap; }
-    .uc-sub { font-size: 12px; color: #8b929a; padding: 0 16px 2px; overflow: hidden; text-overflow: ellipsis;
+    .uc-sub { font-size: 12px; color: #8b929a; padding: 0 0 2px; overflow: hidden; text-overflow: ellipsis;
       white-space: nowrap; }
-    .uc-row { display: flex; align-items: center; gap: 6px; padding: 2px 16px 6px; }
+    .uc-row { display: flex; align-items: center; gap: 6px; padding: 2px 0 6px; min-width: 0; }
     .uc-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #dcdedf; }
     .uc-value { width: 40px; text-align: right; color: #8b929a; font-size: 13px; }
     .uc-btn { background: rgba(255,255,255,.08); color: #dcdedf; border-radius: 3px; padding: 5px 10px;
@@ -988,10 +1055,10 @@
     .uc-btn.uc-danger { background: rgba(214,62,62,.45); }
     .uc-btn.uc-focus, .uc-btn.gpfocus, .uc-btn:hover { background: #dcdedf; color: #0e141b; }
     .uc-task { padding: 4px 0 2px; }
-    .uc-bar { height: 4px; background: rgba(255,255,255,.12); border-radius: 2px; margin: 0 16px 8px; }
+    .uc-bar { height: 4px; background: rgba(255,255,255,.12); border-radius: 2px; margin: 0 0 8px; }
     .uc-bar > div { height: 100%; background: #1a9fff; border-radius: 2px; }
     .uc-bar.uc-low > div { background: #d63e3e; }
-    .uc-error { color: #ff8a8a; padding: 8px 16px; }
+    .uc-error { color: #ff8a8a; padding: 8px 0; }
   `;
 
   /**
@@ -1226,7 +1293,7 @@
         if (error && !data) {
           kids.push(h('div', { key: 'err', className: 'uc-error' }, `Can't reach Ultimate Console: ${error}`));
         } else if (!data) {
-          kids.push(h('div', { key: 'wait', className: 'uc-sub', style: { padding: 16 } }, 'Loading…'));
+          kids.push(h('div', { key: 'wait', className: 'uc-sub', style: { padding: '16px 0' } }, 'Loading…'));
         } else {
           kids.push(...sections(data, this));
           if (error) kids.push(h('div', { key: 'err2', className: 'uc-error' }, error));
@@ -1420,14 +1487,19 @@
   }
   // Big Picture opens later than the shared context, and Steam can rebuild
   // the menu; keep trying until hooked, then just keep the kit fresh.
+  // Once a second for the first minute or until the tab is in, then every
+  // three seconds (opening the menu also looks, see hookMenuStore).
+  let ticks = 0;
   uc.timers.push(
     setInterval(() => {
+      ticks++;
+      if ((uc.patched || ticks > 60) && ticks % 3 !== 0) return;
       try {
         ensure();
       } catch (e) {
         problem('retry failed', e);
       }
-    }, 3000),
+    }, 1000),
   );
   return health();
 })();

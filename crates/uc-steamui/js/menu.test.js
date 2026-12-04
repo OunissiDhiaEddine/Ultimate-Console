@@ -350,7 +350,9 @@ function fiberTests() {
     const qamFiber = root.child;
     let opened = null;
     install({ modern: true, popups: { 'SP Desktop_uid0': emptyDoc(), 'SP BPM_uid0': docWith(qamFiber.child), contextmenu_1_uid0: emptyDoc() } });
-    window.SteamUIStore = { WindowStore: { GamepadUIMainWindowInstance: { MenuStore: { OpenQuickAccessMenu: (k) => (opened = k), CloseSideMenus() {} } } } };
+    const menuStore = { OpenQuickAccessMenu: (k) => (opened = k), CloseSideMenus() {} };
+    const steamOpen = menuStore.OpenQuickAccessMenu;
+    window.SteamUIStore = { WindowStore: { GamepadUIMainWindowInstance: { MenuStore: menuStore } } };
 
     const health = inject();
     check(health.webpack === false, 'modern: no webpack');
@@ -382,7 +384,11 @@ function fiberTests() {
       check(rows.length > 0 && rows.every((v) => v === 'row'), "modern: button rows use Steam's Focusable with flow-children row");
     }
     check(window.__uc.open() === true && opened === 7331, 'modern: open() opens the menu on our tab');
+    check(menuStore.OpenQuickAccessMenu !== steamOpen, "modern: Steam's menu opening is watched (looks before it renders)");
+    menuStore.OpenQuickAccessMenu(3);
+    check(opened === 3, "modern: Steam's own opening still goes through");
     window.__uc.dispose();
+    check(menuStore.OpenQuickAccessMenu === steamOpen, "modern: dispose gives Steam its opening back");
     check(qamFiber.type.__ucOriginal === undefined, 'modern: dispose restores the fiber');
   }
 
