@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::mem::Discriminant;
 
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Ui};
 use uc_core::config::{DisplayId, DisplayMode, Hotkeys, PowerOn};
 use uc_core::hotkey;
 use uc_core::ipc::{IpcRequest, TvCommand, TvPowerState, UpdateStatus};
@@ -12,37 +12,65 @@ use uc_core::{Config, Mode};
 
 use crate::app::{App, HOTKEY_ACTIONS, Page, hotkey_mut, hotkey_of};
 use crate::system;
+use crate::theme::{self, card, divider, hint, row, toggle_row};
 
 fn is_busy(pending: &HashSet<Discriminant<IpcRequest>>, request: &IpcRequest) -> bool {
     pending.contains(&std::mem::discriminant(request))
 }
 
-fn hint(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).weak());
+fn secs(ui: &mut Ui, v: &mut u32, max: u32) -> egui::Response {
+    ui.add(egui::DragValue::new(v).range(1..=max).suffix(" s"))
 }
 
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title).strong());
-    ui.add_space(2.0);
+fn millis(ui: &mut Ui, v: &mut u32, max: u32) -> egui::Response {
+    ui.add(
+        egui::DragValue::new(v)
+            .range(1..=max)
+            .speed(10.0)
+            .suffix(" ms"),
+    )
 }
 
-fn secs(ui: &mut Ui, label: &str, v: &mut u32, max: u32) {
+/// A selectable line with a muted detail, for picking a display or a TV.
+fn choice(ui: &mut Ui, selected: bool, title: &str, detail: &str) -> egui::Response {
+    let fill = if selected {
+        theme::ACCENT.gamma_multiply(0.12)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if selected { theme::ACCENT } else { theme::LINE };
+    let r = egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0_f32, stroke))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                let p = ui.painter();
+                p.circle_stroke(rect.center(), 6.0, egui::Stroke::new(1.5_f32, stroke));
+                if selected {
+                    p.circle_filled(rect.center(), 3.0, theme::ACCENT);
+                }
+                ui.label(RichText::new(title).color(theme::TEXT));
+                if !detail.is_empty() {
+                    ui.label(RichText::new(detail).color(theme::MUTED));
+                }
+            });
+        })
+        .response;
+    ui.add_space(-2.0);
+    r.interact(egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Numbered step of the pairing wizard.
+fn step(ui: &mut Ui, n: u8, text: &str) {
     ui.horizontal(|ui| {
-        ui.label(label);
-        ui.add(egui::DragValue::new(v).range(1..=max).suffix(" s"));
-    });
-}
-
-fn millis(ui: &mut Ui, label: &str, v: &mut u32, max: u32) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.add(
-            egui::DragValue::new(v)
-                .range(1..=max)
-                .speed(10.0)
-                .suffix(" ms"),
-        );
+        ui.label(RichText::new(format!("{n}")).strong().color(theme::ACCENT));
+        ui.label(RichText::new(text).strong().color(theme::TEXT));
     });
 }
 
@@ -78,22 +106,29 @@ fn display_name(id: &DisplayId) -> String {
 
 impl App {
     pub fn page_ui(&mut self, ui: &mut Ui) {
-        ui.heading(self.page.title());
-        ui.add_space(6.0);
         if self.page == Page::About {
             return self.about(ui);
         }
         if self.draft.is_none() {
-            ui.label(if self.connected() {
-                "Loading settings from the agent…"
-            } else {
-                "Settings are kept by the agent. Start it (button at the top) to change them."
+            card(ui, "", |ui| {
+                ui.horizontal(|ui| {
+                    if self.connected() {
+                        ui.spinner();
+                        ui.label("Loading settings from the agent…");
+                    } else {
+                        hint(
+                            ui,
+                            "Settings are kept by the agent. Start it (bottom left) to change them.",
+                        );
+                    }
+                });
             });
             return;
         }
         match self.page {
             Page::General => self.general(ui),
             Page::Hotkeys => self.hotkeys(ui),
+            Page::Menu => self.menu(ui),
             Page::Display => self.display(ui),
             Page::Audio => self.audio(ui),
             Page::Tv => self.tv(ui),
@@ -109,96 +144,40 @@ impl App {
 
     fn general(&mut self, ui: &mut Ui) {
         let d = self.draft();
-        ui.checkbox(
-            &mut d.general.start_with_windows,
-            "Start the agent with Windows",
-        );
-        hint(
-            ui,
-            "Without this the hotkeys only work after starting the agent from here.",
-        );
-        ui.add_space(6.0);
-        ui.checkbox(
-            &mut d.overlay.in_desktop_mode,
-            "Allow the overlay on the normal desktop too",
-        );
-        hint(
-            ui,
-            "By default the overlay hotkey only works in gaming mode.",
-        );
-        ui.checkbox(
-            &mut d.overlay.native_menu,
-            "Overlay hotkey opens the full-screen overlay",
-        );
-        hint(
-            ui,
-            "Off: in Big Picture the hotkey opens Steam's Quick Access Menu on the \
-             Ultimate Console tab (see the Steam page). The full-screen overlay is still \
-             used over games and apps, and whenever the Steam tab isn't available.",
-        );
-        millis(
-            ui,
-            "Overlay resource refresh",
-            &mut d.overlay.sample_interval_ms,
-            10_000,
-        );
-        ui.add_space(6.0);
-        ui.checkbox(
-            &mut d.overlay.volume_keys,
-            "Volume keys show a volume popup in gaming mode",
-        );
-        hint(
-            ui,
-            "Keyboard and headset volume buttons change the volume and show the level \
-             for two seconds. Windows can't do this in gaming mode because Explorer is closed.",
-        );
-        ui.add_space(6.0);
-        ui.checkbox(
-            &mut d.cursor.hide_in_gaming,
-            "Hide the mouse pointer in gaming mode",
-        );
-        if d.cursor.hide_in_gaming {
-            secs(
+        card(ui, "Startup", |ui| {
+            toggle_row(
                 ui,
-                "Hide after the mouse is still for",
-                &mut d.cursor.hide_after_secs,
-                60,
+                &mut d.general.start_with_windows,
+                "Start the agent with Windows",
+                Some("Without this the hotkeys only work after starting the agent from here."),
             );
-        }
-        hint(
-            ui,
-            "Moving the mouse or pressing a button brings the pointer back at once.",
-        );
-
-        section(ui, "Logging");
-        ui.horizontal(|ui| {
-            ui.label("Log level");
-            egui::ComboBox::from_id_salt("log_level")
-                .selected_text(d.general.log_level.clone())
-                .show_ui(ui, |ui| {
-                    for level in ["error", "warn", "info", "debug", "trace"] {
-                        ui.selectable_value(&mut d.general.log_level, level.to_string(), level);
-                    }
-                });
         });
-        hint(
-            ui,
-            "Use debug when something misbehaves and attach the log when reporting it.",
-        );
+        card(ui, "In gaming mode", |ui| {
+            toggle_row(
+                ui,
+                &mut d.overlay.volume_keys,
+                "Volume popup",
+                Some(
+                    "Keyboard and headset volume buttons show the level for two seconds. \
+                     Windows can't do this in gaming mode because Explorer is closed.",
+                ),
+            );
+            divider(ui);
+            toggle_row(
+                ui,
+                &mut d.cursor.hide_in_gaming,
+                "Hide the mouse pointer",
+                Some("Moving the mouse or pressing a button brings it back at once."),
+            );
+            if d.cursor.hide_in_gaming {
+                row(ui, "Hide after the mouse is still for", None, |ui| {
+                    secs(ui, &mut d.cursor.hide_after_secs, 60)
+                });
+            }
+        });
     }
 
     fn hotkeys(&mut self, ui: &mut Ui) {
-        hint(
-            ui,
-            "Press Record, then the new shortcut. Esc cancels. Win+ shortcuts aren't allowed: \
-             Windows reserves them and they act differently without Explorer.",
-        );
-        hint(
-            ui,
-            "The current shortcuts stay active while recording, so pressing one of them runs it.",
-        );
-        ui.add_space(8.0);
-
         let recording = self.recording;
         let d = self.draft.as_mut().expect("page_ui checked");
         let named: Vec<_> = HOTKEY_ACTIONS
@@ -206,204 +185,307 @@ impl App {
             .map(|(action, name, _)| (*name, hotkey_of(&d.hotkeys, *action)))
             .collect();
         let local = hotkey::check_set(&named);
-        egui::Grid::new("hotkeys")
-            .num_columns(4)
-            .spacing([12.0, 10.0])
-            .show(ui, |ui| {
-                for (action, name, label) in HOTKEY_ACTIONS {
-                    let current = hotkey_of(&d.hotkeys, action);
-                    ui.label(label);
-                    let shown = if recording == Some(action) {
-                        RichText::new("press a shortcut…").italics()
-                    } else {
-                        RichText::new(current.to_string()).monospace().strong()
-                    };
-                    ui.label(shown);
-                    if recording == Some(action) {
-                        if ui.button("Cancel").clicked() {
-                            self.recording = None;
+        card(ui, "Keyboard shortcuts", |ui| {
+            hint(
+                ui,
+                "Press Record, then the new shortcut; Esc cancels. The current shortcuts stay \
+                 active while recording. Win+ shortcuts aren't allowed: Windows reserves them \
+                 and they act differently without Explorer.",
+            );
+            for (i, (action, name, label)) in HOTKEY_ACTIONS.into_iter().enumerate() {
+                divider(ui);
+                if i == 0 {
+                    ui.add_space(2.0);
+                }
+                let current = hotkey_of(&d.hotkeys, action);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(label).color(theme::TEXT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .button("Reset")
+                            .on_hover_text("Back to the default")
+                            .clicked()
+                        {
+                            let default = hotkey_of(&Hotkeys::default(), action);
+                            *hotkey_mut(&mut d.hotkeys, action) = default;
+                            self.outbox.push(IpcRequest::CheckHotkey {
+                                action,
+                                hotkey: default.to_string(),
+                            });
                         }
-                    } else if ui.button("Record").clicked() {
-                        self.recording = Some(action);
-                    }
-                    if ui.button("Reset").clicked() {
-                        let default = hotkey_of(&Hotkeys::default(), action);
-                        *hotkey_mut(&mut d.hotkeys, action) = default;
-                        self.outbox.push(IpcRequest::CheckHotkey {
-                            action,
-                            hotkey: default.to_string(),
-                        });
-                    }
-                    ui.end_row();
-
-                    // Local rules (incl. "must differ") plus the agent's OS checks.
-                    let mut errors = Vec::new();
-                    let mut warnings = Vec::new();
-                    if let Some((_, c)) = local.iter().find(|(n, _)| n == name) {
-                        errors.extend(c.errors.iter().cloned());
-                        warnings.extend(c.warnings.iter().cloned());
-                    }
-                    let mut altgr_unchecked = current.may_clash_with_altgr();
-                    match self.hotkey_checks.get(&action) {
-                        Some((checked, c)) if *checked == current.to_string() => {
-                            for e in &c.errors {
-                                if !errors.contains(e) {
-                                    errors.push(e.clone());
-                                }
+                        if recording == Some(action) {
+                            if ui.button("Cancel").clicked() {
+                                self.recording = None;
                             }
-                            for w in &c.warnings {
-                                if !warnings.contains(w) {
-                                    warnings.push(w.clone());
-                                }
-                            }
-                            altgr_unchecked = c.needs_altgr_check;
+                        } else if ui.button("Record").clicked() {
+                            self.recording = Some(action);
                         }
-                        _ => {}
-                    }
-                    if altgr_unchecked {
-                        warnings.push(
-                            "Ctrl+Alt is AltGr on AZERTY/Arabic layouts; the agent checks \
-                             your layouts when it is running"
-                                .into(),
-                        );
-                    }
-                    ui.label("");
-                    ui.vertical(|ui| {
-                        for e in &errors {
-                            ui.colored_label(ui.visuals().error_fg_color, e);
-                        }
-                        for w in &warnings {
-                            ui.colored_label(ui.visuals().warn_fg_color, w);
-                        }
-                        if errors.is_empty() && warnings.is_empty() {
-                            ui.colored_label(Color32::from_rgb(80, 170, 90), "OK");
+                        ui.add_space(6.0);
+                        if recording == Some(action) {
+                            ui.label(
+                                RichText::new("press a shortcut…")
+                                    .italics()
+                                    .color(theme::ACCENT),
+                            );
+                        } else {
+                            // Keycaps read left to right.
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                theme::keycaps(ui, &current.to_string());
+                            });
                         }
                     });
-                    ui.end_row();
+                });
+
+                // Local rules (incl. "must differ") plus the agent's OS checks.
+                let mut errors = Vec::new();
+                let mut warnings = Vec::new();
+                if let Some((_, c)) = local.iter().find(|(n, _)| n == name) {
+                    errors.extend(c.errors.iter().cloned());
+                    warnings.extend(c.warnings.iter().cloned());
                 }
+                let mut altgr_unchecked = current.may_clash_with_altgr();
+                if let Some((checked, c)) = self.hotkey_checks.get(&action)
+                    && *checked == current.to_string()
+                {
+                    for e in &c.errors {
+                        if !errors.contains(e) {
+                            errors.push(e.clone());
+                        }
+                    }
+                    for w in &c.warnings {
+                        if !warnings.contains(w) {
+                            warnings.push(w.clone());
+                        }
+                    }
+                    altgr_unchecked = c.needs_altgr_check;
+                }
+                if altgr_unchecked {
+                    warnings.push(
+                        "Ctrl+Alt is AltGr on AZERTY/Arabic layouts; the agent checks \
+                         your layouts when it is running"
+                            .into(),
+                    );
+                }
+                for e in &errors {
+                    theme::status(ui, theme::ERROR, RichText::new(e).color(theme::ERROR));
+                }
+                for w in &warnings {
+                    theme::status(ui, theme::WARN, RichText::new(w).color(theme::WARN));
+                }
+                if errors.is_empty() && warnings.is_empty() {
+                    theme::status(
+                        ui,
+                        theme::ACCENT,
+                        RichText::new("Ready").color(theme::MUTED),
+                    );
+                }
+            }
+        });
+        card(ui, "From a controller", |ui| {
+            hint(
+                ui,
+                "In Big Picture, press Steam + A (or the ... button) and pick the Ultimate \
+                 Console tab: volume, sound output, windows, performance and batteries. For \
+                 the full-screen overlay over other apps, map a Steam Input chord (for example \
+                 Guide + Y) to the overlay shortcut: Steam > Settings > Controller > \
+                 Guide Button Chord Layout > add a keyboard shortcut.",
+            );
+        });
+    }
+
+    fn menu(&mut self, ui: &mut Ui) {
+        let d = self.draft.as_mut().expect("page_ui checked");
+        card(ui, "Steam Quick Access tab", |ui| {
+            toggle_row(
+                ui,
+                &mut d.steam_menu.enabled,
+                "Ultimate Console tab in Steam + A",
+                Some(
+                    "Volume, sound output, windows, performance, batteries and \"Leave gaming \
+                     mode\" inside Big Picture and the in-game overlay.",
+                ),
+            );
+            ui.add_enabled_ui(d.steam_menu.enabled, |ui| {
+                divider(ui);
+                toggle_row(
+                    ui,
+                    &mut d.steam_menu.manage_debug_file,
+                    "Turn on Steam's DevTools port for it",
+                    Some(
+                        "Creates .cef-enable-remote-debugging in Steam's folder (removed again \
+                         when this is off, or on uninstall). Steam reads it at startup, so \
+                         restart Steam once. It lets programs on this PC control Steam's \
+                         interface, the same as Decky Loader or Millennium need; turn this off \
+                         if one of those manages it.",
+                    ),
+                );
+                divider(ui);
+                row(ui, "DevTools port", None, |ui| {
+                    ui.add(egui::DragValue::new(&mut d.steam_menu.port).range(1..=65535))
+                });
             });
-        section(ui, "Controller");
-        hint(
-            ui,
-            "In Big Picture, press Steam + A (or the ... button) and pick the Ultimate \
-             Console tab: volume, sound output, windows, performance and batteries. For \
-             the full-screen overlay over other apps, map a Steam Input chord (for example \
-             Guide + Y) to the overlay shortcut: Steam > Settings > Controller > \
-             Guide Button Chord Layout > add a keyboard shortcut.",
-        );
+            if let Some(line) = self.status.as_ref().and_then(|s| s.steam_menu.as_deref()) {
+                divider(ui);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Status").color(theme::MUTED));
+                    ui.label(line);
+                });
+            }
+        });
+        card(ui, "Full-screen overlay", |ui| {
+            toggle_row(
+                ui,
+                &mut d.overlay.native_menu,
+                "Overlay hotkey always opens the full-screen overlay",
+                Some(
+                    "Off: in Big Picture the hotkey opens the Steam tab above instead. The \
+                     full-screen overlay is still used over games and apps, and whenever the \
+                     Steam tab isn't available.",
+                ),
+            );
+            divider(ui);
+            toggle_row(
+                ui,
+                &mut d.overlay.in_desktop_mode,
+                "Allow it on the normal desktop too",
+                Some("By default the overlay hotkey only works in gaming mode."),
+            );
+            divider(ui);
+            row(
+                ui,
+                "Performance refresh",
+                Some("How often CPU, GPU and RAM figures update while it is open."),
+                |ui| millis(ui, &mut d.overlay.sample_interval_ms, 10_000),
+            );
+        });
     }
 
     fn display(&mut self, ui: &mut Ui) {
         if self.displays.is_none() && !is_busy(&self.pending, &IpcRequest::ListDisplays) {
             self.outbox.push(IpcRequest::ListDisplays);
         }
-        ui.horizontal(|ui| {
-            if ui.button("Refresh").clicked() {
-                self.outbox.push(IpcRequest::ListDisplays);
-            }
-            if ui
-                .button("Identify")
-                .on_hover_text("Show each display's number on it")
-                .clicked()
-            {
-                self.outbox.push(IpcRequest::IdentifyDisplays);
-            }
-            if is_busy(&self.pending, &IpcRequest::ListDisplays) {
-                ui.spinner();
-            }
-        });
-        hint(
-            ui,
-            "Pick the TV. In gaming mode it becomes the only active display; the \
-             normal layout comes back when you leave.",
-        );
-        hint(
-            ui,
-            "A TV that is off may not be listed: turn it on, then press Refresh.",
-        );
-
+        let listing = is_busy(&self.pending, &IpcRequest::ListDisplays);
         let displays = self.displays.clone().unwrap_or_default();
         let d = self.draft.as_mut().expect("page_ui checked");
-        section(ui, "TV display");
-        for info in &displays {
-            let selected = d
-                .display
-                .target
-                .as_ref()
-                .is_some_and(|t| same_display(t, &info.id));
-            let mut text = format!("#{}  {}", info.index, display_name(&info.id));
-            if let Some(m) = &info.current_mode {
-                text.push_str(&format!("  ·  {}", mode_label(m)));
-            }
-            if info.primary {
-                text.push_str("  ·  primary");
-            } else if !info.active {
-                text.push_str("  ·  off");
-            }
-            if ui.radio(selected, text).clicked() && !selected {
-                d.display.target = Some(info.id.clone());
-                d.display.mode = None;
-            }
-        }
-        if let Some(t) = &d.display.target
-            && !displays.iter().any(|i| same_display(t, &i.id))
-        {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!(
-                    "Saved TV \"{}\" isn't connected right now.",
-                    display_name(t)
-                ),
+        card(ui, "TV display", |ui| {
+            hint(
+                ui,
+                "In gaming mode it becomes the only active display; the normal layout \
+                 comes back when you leave. A TV that is off may not be listed: turn it on, \
+                 then press Refresh.",
             );
-        }
-        if d.display.target.is_none() {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                "No TV picked yet: gaming mode won't start without one.",
-            );
-        }
+            ui.horizontal(|ui| {
+                if ui.button("Refresh").clicked() {
+                    self.outbox.push(IpcRequest::ListDisplays);
+                }
+                if ui
+                    .button("Identify")
+                    .on_hover_text("Show each display's number on it")
+                    .clicked()
+                {
+                    self.outbox.push(IpcRequest::IdentifyDisplays);
+                }
+                if listing {
+                    ui.spinner();
+                }
+            });
+            ui.add_space(2.0);
+            for info in &displays {
+                let selected = d
+                    .display
+                    .target
+                    .as_ref()
+                    .is_some_and(|t| same_display(t, &info.id));
+                let mut detail = Vec::new();
+                if let Some(m) = &info.current_mode {
+                    detail.push(mode_label(m));
+                }
+                if info.primary {
+                    detail.push("primary".into());
+                } else if !info.active {
+                    detail.push("off".into());
+                }
+                if choice(
+                    ui,
+                    selected,
+                    &format!("#{}  {}", info.index, display_name(&info.id)),
+                    &detail.join("  ·  "),
+                )
+                .clicked()
+                    && !selected
+                {
+                    d.display.target = Some(info.id.clone());
+                    d.display.mode = None;
+                }
+            }
+            if let Some(t) = &d.display.target
+                && !displays.iter().any(|i| same_display(t, &i.id))
+            {
+                theme::status(
+                    ui,
+                    theme::WARN,
+                    RichText::new(format!(
+                        "Saved TV \"{}\" isn't connected right now.",
+                        display_name(t)
+                    ))
+                    .color(theme::WARN),
+                );
+            }
+            if d.display.target.is_none() {
+                theme::status(
+                    ui,
+                    theme::WARN,
+                    RichText::new("No TV picked yet: gaming mode won't start without one.")
+                        .color(theme::WARN),
+                );
+            }
+        });
 
         let target = d
             .display
             .target
             .as_ref()
             .and_then(|t| displays.iter().find(|i| same_display(t, &i.id)));
-        section(ui, "Picture");
-        ui.horizontal(|ui| {
-            ui.label("Resolution");
-            let current = d
-                .display
-                .mode
-                .as_ref()
-                .map(mode_label)
-                .unwrap_or_else(|| AUTO_MODE.into());
-            egui::ComboBox::from_id_salt("display_mode")
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.display.mode, None, AUTO_MODE);
-                    for m in target.map(|t| t.modes.as_slice()).unwrap_or_default() {
-                        ui.selectable_value(&mut d.display.mode, Some(m.clone()), mode_label(m));
-                    }
-                });
+        card(ui, "Picture", |ui| {
+            row(ui, "Resolution", None, |ui| {
+                let current = d
+                    .display
+                    .mode
+                    .as_ref()
+                    .map(mode_label)
+                    .unwrap_or_else(|| AUTO_MODE.into());
+                egui::ComboBox::from_id_salt("display_mode")
+                    .selected_text(current)
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.display.mode, None, AUTO_MODE);
+                        for m in target.map(|t| t.modes.as_slice()).unwrap_or_default() {
+                            ui.selectable_value(
+                                &mut d.display.mode,
+                                Some(m.clone()),
+                                mode_label(m),
+                            );
+                        }
+                    });
+            });
+            divider(ui);
+            let hdr_ok = target.is_none_or(|t| t.hdr_supported);
+            ui.add_enabled_ui(hdr_ok || d.display.hdr, |ui| {
+                toggle_row(
+                    ui,
+                    &mut d.display.hdr,
+                    "Turn HDR on while gaming",
+                    (!hdr_ok).then_some("Windows doesn't report HDR support for this display."),
+                );
+            });
+            divider(ui);
+            row(
+                ui,
+                "Wait for the TV to appear",
+                Some("After waking the TV, how long to wait for its HDMI input."),
+                |ui| secs(ui, &mut d.display.wait_timeout_secs, 120),
+            );
         });
-        let hdr_ok = target.is_none_or(|t| t.hdr_supported);
-        ui.add_enabled(
-            hdr_ok || d.display.hdr,
-            egui::Checkbox::new(&mut d.display.hdr, "Turn HDR on while gaming"),
-        );
-        if !hdr_ok {
-            hint(ui, "Windows doesn't report HDR support for this display.");
-        }
-        secs(
-            ui,
-            "Wait for the TV to appear",
-            &mut d.display.wait_timeout_secs,
-            120,
-        );
-        hint(
-            ui,
-            "After waking the TV, how long to wait for its HDMI input before giving up.",
-        );
     }
 
     fn audio(&mut self, ui: &mut Ui) {
@@ -412,49 +494,53 @@ impl App {
         }
         let devices = self.audio_devices.clone().unwrap_or_default();
         let d = self.draft.as_mut().expect("page_ui checked");
-        ui.checkbox(
-            &mut d.audio.switch_default,
-            "Switch the default sound output while gaming",
-        );
-        hint(
-            ui,
-            "The previous output comes back when you leave gaming mode.",
-        );
-        ui.add_enabled_ui(d.audio.switch_default, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Output");
-                let current = match &d.audio.device_id {
-                    None => "Pick a device".to_string(),
-                    Some(id) => devices
-                        .iter()
-                        .find(|x| &x.id == id)
-                        .map(|x| x.name.clone())
-                        .unwrap_or_else(|| "Saved device (not connected)".into()),
-                };
-                egui::ComboBox::from_id_salt("audio_device")
-                    .selected_text(current)
-                    .width(320.0)
-                    .show_ui(ui, |ui| {
-                        for dev in &devices {
-                            let mut label = dev.name.clone();
-                            if dev.is_default {
-                                label.push_str("  (current default)");
+        card(ui, "Sound output", |ui| {
+            toggle_row(
+                ui,
+                &mut d.audio.switch_default,
+                "Switch the default output while gaming",
+                Some("The previous output comes back when you leave gaming mode."),
+            );
+            divider(ui);
+            ui.add_enabled_ui(d.audio.switch_default, |ui| {
+                row(ui, "Output", None, |ui| {
+                    if ui.button("Refresh").clicked() {
+                        self.outbox.push(IpcRequest::ListAudioDevices);
+                    }
+                    let current = match &d.audio.device_id {
+                        None => "Pick a device".to_string(),
+                        Some(id) => devices
+                            .iter()
+                            .find(|x| &x.id == id)
+                            .map(|x| x.name.clone())
+                            .unwrap_or_else(|| "Saved device (not connected)".into()),
+                    };
+                    egui::ComboBox::from_id_salt("audio_device")
+                        .selected_text(current)
+                        .width(300.0)
+                        .show_ui(ui, |ui| {
+                            for dev in &devices {
+                                let mut label = dev.name.clone();
+                                if dev.is_default {
+                                    label.push_str("  (current default)");
+                                }
+                                ui.selectable_value(
+                                    &mut d.audio.device_id,
+                                    Some(dev.id.clone()),
+                                    label,
+                                );
                             }
-                            ui.selectable_value(
-                                &mut d.audio.device_id,
-                                Some(dev.id.clone()),
-                                label,
-                            );
-                        }
-                    });
-                if ui.button("Refresh").clicked() {
-                    self.outbox.push(IpcRequest::ListAudioDevices);
-                }
+                        });
+                });
             });
+            if d.audio.switch_default && d.audio.device_id.is_none() {
+                theme::status(
+                    ui,
+                    theme::WARN,
+                    RichText::new("Pick the TV's audio output.").color(theme::WARN),
+                );
+            }
         });
-        if d.audio.switch_default && d.audio.device_id.is_none() {
-            ui.colored_label(ui.visuals().warn_fg_color, "Pick the TV's audio output.");
-        }
     }
 
     fn tv(&mut self, ui: &mut Ui) {
@@ -469,444 +555,499 @@ impl App {
         );
         let connected = self.connected();
         let d = self.draft.as_mut().expect("page_ui checked");
-        ui.checkbox(
-            &mut d.tv.enabled,
-            "Control the TV (wake on enter, sleep on exit)",
-        );
-        hint(
-            ui,
-            "Works with Android TVs over the network (ADB), plus Wake-on-LAN for TVs \
-             that switch their network off in standby.",
-        );
+        card(ui, "", |ui| {
+            toggle_row(
+                ui,
+                &mut d.tv.enabled,
+                "Control the TV",
+                Some(
+                    "Wake it when gaming starts and sleep it after. Works with Android TVs over \
+                     the network (ADB), plus Wake-on-LAN or an IR blaster for TVs that switch \
+                     their network off in standby.",
+                ),
+            );
+        });
 
-        egui::CollapsingHeader::new(RichText::new("Pairing wizard").strong())
-            .default_open(d.tv.mac.is_none())
-            .show(ui, |ui| {
-                ui.label("1. On the TV:");
-                hint(
-                    ui,
-                    "Settings > Device Preferences > About > click Build 7 times to unlock \
-                     Developer options. Then Developer options > turn on Network debugging \
-                     (or USB debugging + ADB over network).",
-                );
-                hint(
-                    ui,
-                    "If there's a Network standby / Wake on LAN / Wake on Wi-Fi setting, turn \
-                     it on so the TV can be woken from standby.",
-                );
-                ui.add_space(4.0);
-                ui.label("2. Find the TV, or type its IP address below:");
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(connected && !discovering, egui::Button::new("Find TV"))
-                        .clicked()
-                    {
-                        self.outbox.push(IpcRequest::TvDiscover);
-                    }
-                    if discovering {
-                        ui.spinner();
-                        ui.label("Searching the network…");
-                    }
-                });
-                for dev in self.tv_devices.iter().flatten() {
-                    let text = format!("{}  ({}:{})", dev.name, dev.ip, dev.port);
-                    if ui
-                        .selectable_label(self.fields.tv_ip == dev.ip.to_string(), text)
-                        .clicked()
-                    {
-                        self.fields.tv_ip = dev.ip.to_string();
-                        d.tv.adb_port = dev.port;
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.label("TV IP address");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.fields.tv_ip)
-                            .hint_text("192.168.1.50")
-                            .desired_width(140.0),
+        card(ui, "", |ui| {
+            egui::CollapsingHeader::new(RichText::new("Pairing wizard").size(15.5).strong())
+                .default_open(d.tv.mac.is_none())
+                .show_unindented(ui, |ui| {
+                    step(ui, 1, "On the TV");
+                    hint(
+                        ui,
+                        "Settings > Device Preferences > About > click Build 7 times to unlock \
+                         Developer options. Then Developer options > turn on Network debugging \
+                         (or USB debugging + ADB over network). If there's a Network standby / \
+                         Wake on LAN / Wake on Wi-Fi setting, turn it on too.",
                     );
+                    ui.add_space(4.0);
+                    step(ui, 2, "Find the TV, or type its IP address");
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(connected && !discovering, egui::Button::new("Find TV"))
+                            .clicked()
+                        {
+                            self.outbox.push(IpcRequest::TvDiscover);
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.fields.tv_ip)
+                                .hint_text("192.168.1.50")
+                                .desired_width(140.0),
+                        );
+                        if discovering {
+                            ui.spinner();
+                            hint(ui, "Searching the network…");
+                        }
+                    });
+                    for dev in self.tv_devices.iter().flatten() {
+                        let selected = self.fields.tv_ip == dev.ip.to_string();
+                        if choice(ui, selected, &dev.name, &format!("{}:{}", dev.ip, dev.port))
+                            .clicked()
+                        {
+                            self.fields.tv_ip = dev.ip.to_string();
+                            d.tv.adb_port = dev.port;
+                        }
+                    }
+                    ui.add_space(4.0);
+                    step(ui, 3, "Pair");
+                    hint(
+                        ui,
+                        "Press Pair, then on the TV accept \"Allow debugging?\" with \"Always \
+                         allow from this computer\" ticked. The TV's MAC address is filled in \
+                         for you.",
+                    );
+                    let ip = self.fields.tv_ip.trim().parse().ok();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                connected && ip.is_some() && !pairing,
+                                theme::primary("Pair"),
+                            )
+                            .clicked()
+                            && let Some(ip) = ip
+                        {
+                            self.pair_result = None;
+                            self.outbox.push(IpcRequest::TvPair { ip });
+                        }
+                        if pairing {
+                            ui.spinner();
+                            hint(ui, "Waiting for the TV… accept the prompt on screen.");
+                        }
+                    });
+                    match &self.pair_result {
+                        Some(Ok(text)) => {
+                            theme::status(ui, theme::ACCENT, text.as_str());
+                        }
+                        Some(Err(text)) => {
+                            theme::status(
+                                ui,
+                                theme::ERROR,
+                                RichText::new(format!("Pairing failed: {text}"))
+                                    .color(theme::ERROR),
+                            );
+                        }
+                        None => {}
+                    }
                 });
-                ui.add_space(4.0);
-                ui.label("3. Pair:");
+        });
+
+        card(ui, "Connection", |ui| {
+            row(ui, "IP address", None, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.fields.tv_ip).desired_width(150.0))
+            });
+            divider(ui);
+            row(ui, "ADB port", None, |ui| {
+                ui.add(egui::DragValue::new(&mut d.tv.adb_port).range(1..=65535))
+            });
+            divider(ui);
+            row(ui, "Connect timeout", None, |ui| {
+                millis(ui, &mut d.tv.connect_timeout_ms, 30_000)
+            });
+            divider(ui);
+            row(ui, "Keep retrying a wake for", None, |ui| {
+                secs(ui, &mut d.tv.wake_retry_secs, 120)
+            });
+        });
+
+        card(ui, "Turning the TV on", |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut d.tv.power_on, PowerOn::Wol, "Wake-on-LAN");
+                ui.selectable_value(
+                    &mut d.tv.power_on,
+                    PowerOn::Broadlink,
+                    "Broadlink IR blaster",
+                );
+            });
+            ui.add_space(2.0);
+            if d.tv.power_on == PowerOn::Broadlink {
                 hint(
                     ui,
-                    "Press Pair, then on the TV accept \"Allow debugging?\" with \"Always allow \
-                     from this computer\" ticked. The TV's MAC address is filled in for you.",
+                    "A Broadlink RM4 (Pro or mini) sends the TV remote's power button. It \
+                     toggles, so it is only sent when the TV doesn't answer on the network; a \
+                     TV that answers is woken over ADB instead. Sleep always goes over ADB.",
                 );
-                let ip = self.fields.tv_ip.trim().parse().ok();
+                divider(ui);
+                row(ui, "Broadlink IP", None, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.fields.broadlink_ip)
+                            .desired_width(150.0),
+                    )
+                });
+                divider(ui);
+                ui.label(RichText::new("IR power packet").color(theme::TEXT));
+                hint(ui, "Hex, as learned with python-broadlink.");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.fields.broadlink_packet)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace),
+                );
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
-                            connected && ip.is_some() && !pairing,
-                            egui::Button::new("Pair"),
+                            connected && !testing && !dirty,
+                            egui::Button::new("Send power toggle"),
+                        )
+                        .on_hover_text(
+                            "Sends the packet once (save first). The TV turns on or off.",
                         )
                         .clicked()
-                        && let Some(ip) = ip
                     {
-                        self.pair_result = None;
-                        self.outbox.push(IpcRequest::TvPair { ip });
-                    }
-                    if pairing {
-                        ui.spinner();
-                        ui.label("Waiting for the TV… accept the prompt on screen.");
+                        self.tv_test = None;
+                        self.outbox.push(IpcRequest::TvCommand {
+                            command: TvCommand::IrPower,
+                        });
                     }
                 });
-                match &self.pair_result {
-                    Some(Ok(text)) => {
-                        ui.colored_label(Color32::from_rgb(80, 170, 90), text);
-                    }
-                    Some(Err(text)) => {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            format!("Pairing failed: {text}"),
+            } else {
+                divider(ui);
+                toggle_row(
+                    ui,
+                    &mut d.tv.wol_enabled,
+                    "Send a Wake-on-LAN packet before waking",
+                    Some("255.255.255.255 port 9 works on most home networks."),
+                );
+                ui.add_enabled_ui(d.tv.wol_enabled, |ui| {
+                    divider(ui);
+                    row(ui, "TV MAC", None, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.fields.tv_mac)
+                                .hint_text("AA:BB:CC:DD:EE:FF")
+                                .desired_width(170.0),
+                        )
+                    });
+                    divider(ui);
+                    row(ui, "Send to", None, |ui| {
+                        ui.add(egui::DragValue::new(&mut d.tv.wol_port).range(1..=65535));
+                        ui.label(RichText::new("port").color(theme::MUTED));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.fields.wol_address)
+                                .desired_width(140.0),
                         );
-                    }
-                    None => {}
-                }
-            });
-
-        section(ui, "Connection");
-        ui.horizontal(|ui| {
-            ui.label("IP address");
-            ui.add(egui::TextEdit::singleline(&mut self.fields.tv_ip).desired_width(140.0));
-            ui.label("ADB port");
-            ui.add(egui::DragValue::new(&mut d.tv.adb_port).range(1..=65535));
+                    });
+                });
+            }
         });
-        millis(ui, "Connect timeout", &mut d.tv.connect_timeout_ms, 30_000);
-        secs(
-            ui,
-            "Keep retrying a wake for",
-            &mut d.tv.wake_retry_secs,
-            120,
-        );
 
-        section(ui, "Turning the TV on");
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut d.tv.power_on, PowerOn::Wol, "Wake-on-LAN");
-            ui.radio_value(
-                &mut d.tv.power_on,
-                PowerOn::Broadlink,
-                "Broadlink IR blaster",
-            );
-        });
-        if d.tv.power_on == PowerOn::Broadlink {
+        card(ui, "After waking", |ui| {
             hint(
                 ui,
-                "Replaces Wake-on-LAN: a Broadlink RM4 (Pro or mini) sends the TV remote's \
-                 power button. It toggles, so it is only sent when the TV doesn't answer \
-                 on the network; a TV that answers is woken over ADB instead. Sleep \
-                 always goes over ADB.",
+                "Optional adb shell commands, one per line, run after every wake (for example \
+                 to switch the TV to the PC's HDMI input; they depend on the TV model).",
             );
-            ui.horizontal(|ui| {
-                ui.label("Broadlink IP");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.fields.broadlink_ip).desired_width(140.0),
-                );
-                if ui
-                    .add_enabled(
-                        connected && !testing && !dirty,
-                        egui::Button::new("Send power toggle"),
-                    )
-                    .on_hover_text("Sends the packet once (save first). The TV turns on or off.")
-                    .clicked()
-                {
-                    self.tv_test = None;
-                    self.outbox.push(IpcRequest::TvCommand {
-                        command: TvCommand::IrPower,
-                    });
-                }
-            });
-            ui.label("IR power packet (hex, as learned with python-broadlink)");
             ui.add(
-                egui::TextEdit::multiline(&mut self.fields.broadlink_packet)
-                    .desired_rows(2)
+                egui::TextEdit::multiline(&mut self.fields.after_wake)
+                    .desired_rows(3)
                     .desired_width(f32::INFINITY)
                     .font(egui::TextStyle::Monospace),
             );
-        } else {
-            ui.checkbox(
-                &mut d.tv.wol_enabled,
-                "Send a Wake-on-LAN packet before waking",
-            );
-            ui.add_enabled_ui(d.tv.wol_enabled, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("TV MAC");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.fields.tv_mac)
-                            .hint_text("AA:BB:CC:DD:EE:FF")
-                            .desired_width(160.0),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Send to");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.fields.wol_address)
-                            .desired_width(140.0),
-                    );
-                    ui.label("port");
-                    ui.add(egui::DragValue::new(&mut d.tv.wol_port).range(1..=65535));
-                });
-                hint(ui, "255.255.255.255 port 9 works on most home networks.");
-            });
-        }
+        });
 
-        section(ui, "After waking");
-        hint(
-            ui,
-            "Optional adb shell commands, one per line, run after every wake (for example \
-             to switch the TV to the PC's HDMI input; they depend on the TV model).",
-        );
-        ui.add(
-            egui::TextEdit::multiline(&mut self.fields.after_wake)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .font(egui::TextStyle::Monospace),
-        );
-
-        section(ui, "Test");
-        if dirty {
-            hint(
-                ui,
-                "Tests use the saved settings: Save first to test your changes.",
-            );
-        }
-        ui.horizontal(|ui| {
-            for (command, label) in [
-                (TvCommand::Wake, "Wake"),
-                (TvCommand::Sleep, "Sleep"),
-                (TvCommand::State, "Is it on?"),
-            ] {
-                if ui
-                    .add_enabled(connected && !testing, egui::Button::new(label))
-                    .clicked()
-                {
-                    self.tv_test = None;
-                    self.outbox.push(IpcRequest::TvCommand { command });
-                }
+        card(ui, "Test", |ui| {
+            if dirty {
+                hint(
+                    ui,
+                    "Tests use the saved settings: save first to test your changes.",
+                );
             }
-            if testing {
-                ui.spinner();
+            ui.horizontal(|ui| {
+                for (command, label) in [
+                    (TvCommand::Wake, "Wake"),
+                    (TvCommand::Sleep, "Sleep"),
+                    (TvCommand::State, "Is it on?"),
+                ] {
+                    if ui
+                        .add_enabled(connected && !testing, egui::Button::new(label))
+                        .clicked()
+                    {
+                        self.tv_test = None;
+                        self.outbox.push(IpcRequest::TvCommand { command });
+                    }
+                }
+                if testing {
+                    ui.spinner();
+                }
+            });
+            if let Some(t) = &self.tv_test {
+                ui.label(t);
+            }
+            if self.status.as_ref().map(|s| s.tv) == Some(TvPowerState::Unreachable) {
+                theme::status(
+                    ui,
+                    theme::WARN,
+                    RichText::new(
+                        "The agent can't reach the TV. Is it on the same network, with \
+                         network debugging on?",
+                    )
+                    .color(theme::WARN),
+                );
             }
         });
-        if let Some(t) = &self.tv_test {
-            ui.label(t);
-        }
-        if self.status.as_ref().map(|s| s.tv) == Some(TvPowerState::Unreachable) {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                "The agent can't reach the TV. Is it on the same network, with network \
-                 debugging on?",
-            );
-        }
     }
 
     fn steam(&mut self, ui: &mut Ui) {
         let d = self.draft.as_mut().expect("page_ui checked");
-        ui.horizontal(|ui| {
-            ui.label("steam.exe");
+        card(ui, "Starting Steam", |ui| {
+            ui.label(RichText::new("steam.exe").color(theme::TEXT));
+            hint(
+                ui,
+                "Leave empty to use the path Steam registered (HKCU\\Software\\Valve\\Steam).",
+            );
             ui.add(
                 egui::TextEdit::singleline(&mut self.fields.steam_exe)
                     .hint_text("found automatically")
-                    .desired_width(380.0),
+                    .desired_width(f32::INFINITY),
             );
-        });
-        hint(
-            ui,
-            "Leave empty to use the path Steam registered (HKCU\\Software\\Valve\\Steam).",
-        );
-        section(ui, "Launch arguments");
-        hint(
-            ui,
-            "Used when Steam isn't running yet, one per line. -gamepadui opens Big Picture.",
-        );
-        ui.add(
-            egui::TextEdit::multiline(&mut self.fields.launch_args)
-                .desired_rows(2)
-                .desired_width(380.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        secs(
-            ui,
-            "Wait for Big Picture to open",
-            &mut d.steam.bp_launch_timeout_secs,
-            300,
-        );
-
-        egui::CollapsingHeader::new("Advanced: Big Picture window").show(ui, |ui| {
+            divider(ui);
+            ui.label(RichText::new("Launch arguments").color(theme::TEXT));
             hint(
                 ui,
-                "How the agent recognises the Big Picture window. Only change this if a \
-                 Steam update renames it.",
+                "Used when Steam isn't running yet, one per line. -gamepadui opens Big Picture.",
             );
-            ui.horizontal(|ui| {
-                ui.label("Window class");
-                ui.text_edit_singleline(&mut d.steam.bp_window_class);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.fields.launch_args)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .font(egui::TextStyle::Monospace),
+            );
+            divider(ui);
+            row(ui, "Wait for Big Picture to open", None, |ui| {
+                secs(ui, &mut d.steam.bp_launch_timeout_secs, 300)
             });
-            ui.horizontal(|ui| {
-                ui.label("Window title");
-                ui.text_edit_singleline(&mut d.steam.bp_window_title);
-            });
-            millis(
+        });
+
+        card(ui, "Big Picture", |ui| {
+            toggle_row(
                 ui,
-                "Count Big Picture as gone after",
-                &mut d.steam.bp_close_debounce_ms,
-                60_000,
-            );
-            ui.checkbox(
                 &mut d.steam.exit_with_big_picture,
                 "Exiting Big Picture also leaves gaming mode",
+                Some(
+                    "Off: if Steam drops out of Big Picture (it sometimes does by itself), the \
+                     agent opens it again. Leave gaming mode with the hotkey or the menu. \
+                     Quitting Steam always leaves gaming mode.",
+                ),
             );
-            hint(
+            divider(ui);
+            egui::CollapsingHeader::new("Advanced: recognising the window").show_unindented(
                 ui,
-                "Off: if Steam drops out of Big Picture (it sometimes does by itself), the agent \
-                 opens it again. Leave gaming mode with the hotkey or the overlay. Quitting \
-                 Steam always leaves gaming mode.",
+                |ui| {
+                    hint(
+                        ui,
+                        "Only change these if a Steam update renames the Big Picture window.",
+                    );
+                    row(ui, "Window class", None, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut d.steam.bp_window_class)
+                                .desired_width(220.0),
+                        )
+                    });
+                    row(ui, "Window title", None, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut d.steam.bp_window_title)
+                                .desired_width(220.0),
+                        )
+                    });
+                    row(ui, "Count Big Picture as gone after", None, |ui| {
+                        millis(ui, &mut d.steam.bp_close_debounce_ms, 60_000)
+                    });
+                },
             );
         });
-
-        section(ui, "Quick Access Menu tab");
-        ui.checkbox(
-            &mut d.steam_menu.enabled,
-            "Add an Ultimate Console tab to Steam's Quick Access Menu (Steam + A)",
-        );
-        hint(
-            ui,
-            "Volume, sound output, windows, performance, batteries and \"Leave gaming mode\" \
-             inside Big Picture and the in-game overlay, replacing the full-screen overlay.",
-        );
-        ui.add_enabled_ui(d.steam_menu.enabled, |ui| {
-            ui.checkbox(
-                &mut d.steam_menu.manage_debug_file,
-                "Turn on Steam's DevTools port for it",
-            );
-            hint(
-                ui,
-                "Creates .cef-enable-remote-debugging in Steam's folder (removed again when \
-                 this is off, or on uninstall). Steam reads it at startup, so restart Steam \
-                 once. It lets programs on this PC control Steam's interface, the same as \
-                 Decky Loader or Millennium need; turn this off if one of those manages it.",
-            );
-            ui.horizontal(|ui| {
-                ui.label("DevTools port");
-                ui.add(egui::DragValue::new(&mut d.steam_menu.port).range(1..=65535));
+        card(ui, "", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                hint(ui, "The Steam + A tab is set up on");
+                if ui.link("Menu & overlay").clicked() {
+                    self.page = Page::Menu;
+                }
             });
         });
-        if let Some(line) = self.status.as_ref().and_then(|s| s.steam_menu.as_deref()) {
-            ui.add_space(4.0);
-            ui.label(RichText::new(format!("Status: {line}")).weak());
-        }
     }
 
     fn power(&mut self, ui: &mut Ui) {
         let d = self.draft.as_mut().expect("page_ui checked");
-        hint(
-            ui,
-            "These only apply in gaming mode started by the hotkey (or from this app). \
-             On the normal desktop, or Big Picture opened by hand, sleep never touches the TV.",
-        );
-        ui.add_space(6.0);
-        ui.checkbox(
-            &mut d.power.tv_sleep_on_suspend,
-            "Put the TV to sleep when the PC sleeps",
-        );
-        ui.checkbox(
-            &mut d.power.tv_wake_on_resume,
-            "Wake the TV when the PC wakes up",
-        );
-        section(ui, "Timing");
-        millis(
-            ui,
-            "Time allowed for the TV sleep command",
-            &mut d.power.suspend_budget_ms,
-            5_000,
-        );
-        hint(
-            ui,
-            "Windows won't wait long before sleeping; the network goes down right after.",
-        );
-        secs(
-            ui,
-            "Wait for the network after waking",
-            &mut d.power.network_wait_secs,
-            60,
-        );
+        card(ui, "TV", |ui| {
+            hint(
+                ui,
+                "Only in gaming mode started by the hotkey (or from this app). On the normal \
+                 desktop, or Big Picture opened by hand, sleep never touches the TV.",
+            );
+            divider(ui);
+            toggle_row(
+                ui,
+                &mut d.power.tv_sleep_on_suspend,
+                "Put the TV to sleep when the PC sleeps",
+                None,
+            );
+            divider(ui);
+            toggle_row(
+                ui,
+                &mut d.power.tv_wake_on_resume,
+                "Wake the TV when the PC wakes up",
+                None,
+            );
+        });
+        card(ui, "Timing", |ui| {
+            row(
+                ui,
+                "Time allowed for the TV sleep command",
+                Some("Windows won't wait long before sleeping; the network goes down right after."),
+                |ui| millis(ui, &mut d.power.suspend_budget_ms, 5_000),
+            );
+            divider(ui);
+            row(ui, "Wait for the network after waking", None, |ui| {
+                secs(ui, &mut d.power.network_wait_secs, 60)
+            });
+        });
     }
 
     fn about(&mut self, ui: &mut Ui) {
-        ui.label(format!("Settings app {}", uc_core::VERSION));
-        if let crate::app::AgentLink::Connected { version } = &self.link {
-            ui.label(format!("Agent {version}"));
-        }
+        let agent = match &self.link {
+            crate::app::AgentLink::Connected { version } => Some(version.clone()),
+            _ => None,
+        };
+        card(ui, "Version", |ui| {
+            row(ui, "Settings app", None, |ui| {
+                ui.label(RichText::new(uc_core::VERSION).monospace())
+            });
+            if let Some(version) = agent {
+                divider(ui);
+                row(ui, "Agent", None, |ui| {
+                    ui.label(RichText::new(version).monospace())
+                });
+            }
+        });
 
-        section(ui, "Updates");
         let connected = self.connected();
         let checking = is_busy(&self.pending, &IpcRequest::CheckForUpdates);
-        if let Some(d) = self.draft.as_mut() {
-            ui.checkbox(&mut d.updates.auto_check, "Check for updates every day");
-            hint(
-                ui,
-                "Updates install the next time you leave gaming mode, never during a game.",
-            );
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(connected && !checking, egui::Button::new("Check now"))
-                .clicked()
-            {
-                self.outbox.push(IpcRequest::CheckForUpdates);
+        card(ui, "Updates", |ui| {
+            if let Some(d) = self.draft.as_mut() {
+                toggle_row(
+                    ui,
+                    &mut d.updates.auto_check,
+                    "Check for updates every day",
+                    Some(
+                        "Updates install the next time you leave gaming mode, never during a game.",
+                    ),
+                );
+                divider(ui);
             }
-            if checking {
-                ui.spinner();
-            }
-            match &self.update {
-                Some(UpdateStatus::UpToDate { version }) => {
-                    ui.label(format!("Up to date ({version})."));
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(connected && !checking, egui::Button::new("Check now"))
+                    .clicked()
+                {
+                    self.outbox.push(IpcRequest::CheckForUpdates);
                 }
-                Some(UpdateStatus::Available { version }) => {
-                    ui.label(format!("Version {version} is available."));
+                if checking {
+                    ui.spinner();
                 }
-                Some(UpdateStatus::Failed { message }) => {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        format!("Check failed: {message}"),
-                    );
+                match &self.update {
+                    Some(UpdateStatus::UpToDate { version }) => {
+                        theme::status(ui, theme::ACCENT, format!("Up to date ({version})"));
+                    }
+                    Some(UpdateStatus::Available { version }) => {
+                        theme::status(ui, theme::WARN, format!("Version {version} is available"));
+                    }
+                    Some(UpdateStatus::Failed { message }) => {
+                        theme::status(
+                            ui,
+                            theme::ERROR,
+                            RichText::new(format!("Check failed: {message}")).color(theme::ERROR),
+                        );
+                    }
+                    // From an agent older than 0.1.1, which still wanted a token.
+                    Some(UpdateStatus::TokenNeeded) | None => {}
                 }
-                // From an agent older than 0.1.1, which still wanted a token.
-                Some(UpdateStatus::TokenNeeded) | None => {}
-            }
+            });
         });
 
-        section(ui, "Maintenance");
         let gaming = self.mode().is_some_and(|m| m != Mode::Desktop);
-        ui.horizontal(|ui| {
-            let logs = self.paths.as_ref().map(|p| p.logs_dir());
-            let open = ui
-                .add_enabled(
-                    !gaming && logs.is_some(),
-                    egui::Button::new("Open logs folder"),
-                )
-                .on_disabled_hover_text(
-                    "Not in gaming mode: opening a folder would start Explorer.",
+        let logs = self.paths.as_ref().map(|p| p.logs_dir());
+        let mut open_logs = false;
+        card(ui, "Troubleshooting", |ui| {
+            if let Some(d) = self.draft.as_mut() {
+                row(
+                    ui,
+                    "Log level",
+                    Some(
+                        "Use debug when something misbehaves and attach the log when reporting it.",
+                    ),
+                    |ui| {
+                        egui::ComboBox::from_id_salt("log_level")
+                            .selected_text(d.general.log_level.clone())
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for level in ["error", "warn", "info", "debug", "trace"] {
+                                    ui.selectable_value(
+                                        &mut d.general.log_level,
+                                        level.to_string(),
+                                        level,
+                                    );
+                                }
+                            });
+                    },
                 );
-            if open.clicked()
-                && let Some(dir) = logs
-                && let Err(e) = system::open_folder(&dir)
-            {
-                self.error(format!("Could not open {}: {e}", dir.display()));
+                divider(ui);
             }
-            if ui
-                .add_enabled(!self.mock, egui::Button::new("Uninstall…"))
-                .on_disabled_hover_text("Not available with the mock agent.")
-                .clicked()
-            {
-                self.confirm_uninstall = true;
-            }
+            row(ui, "Logs", None, |ui| {
+                open_logs = ui
+                    .add_enabled(
+                        !gaming && logs.is_some(),
+                        egui::Button::new("Open logs folder"),
+                    )
+                    .on_disabled_hover_text(
+                        "Not in gaming mode: opening a folder would start Explorer.",
+                    )
+                    .clicked();
+            });
         });
-        hint(
-            ui,
-            "Uninstalling puts the desktop back if needed, stops the agent and removes \
-             everything: settings, logs, the TV key and the update token.",
-        );
+        if open_logs
+            && let Some(dir) = logs
+            && let Err(e) = system::open_folder(&dir)
+        {
+            self.error(format!("Could not open {}: {e}", dir.display()));
+        }
+
+        let mock = self.mock;
+        card(ui, "Uninstall", |ui| {
+            row(
+                ui,
+                "Remove Ultimate Console",
+                Some(
+                    "Puts the desktop back if needed, stops the agent and removes everything: \
+                     settings, logs, the TV key and the update token.",
+                ),
+                |ui| {
+                    if ui
+                        .add_enabled(!mock, theme::danger("Uninstall…"))
+                        .on_disabled_hover_text("Not available with the mock agent.")
+                        .clicked()
+                    {
+                        self.confirm_uninstall = true;
+                    }
+                },
+            );
+        });
     }
 
     pub fn uninstall_dialog(&mut self, ctx: &egui::Context) {
@@ -917,14 +1058,16 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(egui::Frame::window(&ctx.style()).inner_margin(egui::Margin::same(18)))
             .show(ctx, |ui| {
+                ui.set_max_width(380.0);
                 ui.label(
                     "This restores the desktop if gaming mode is on, stops the agent, and \
                      deletes all settings, logs, the TV pairing key and the update token.",
                 );
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Uninstall").clicked() {
+                    if ui.add(theme::danger("Uninstall")).clicked() {
                         self.confirm_uninstall = false;
                         match system::run_uninstaller() {
                             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

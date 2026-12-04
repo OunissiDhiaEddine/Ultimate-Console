@@ -22,6 +22,7 @@ mod keys;
 mod mock;
 mod pages;
 mod system;
+mod theme;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -134,8 +135,8 @@ fn run_ui(
         renderer,
         viewport: egui::ViewportBuilder::default()
             .with_title("Ultimate Console Settings")
-            .with_inner_size([900.0, 640.0])
-            .with_min_inner_size([640.0, 420.0])
+            .with_inner_size([980.0, 700.0])
+            .with_min_inner_size([720.0, 640.0])
             // Pre-decoded 64x64 RGBA (packaging/brand/make-icons.py): no image
             // decoder in the binary and no work at startup.
             .with_icon(egui::IconData {

@@ -70,7 +70,7 @@ adds the tab to the Quick Access Menu's React component and answers it.
 Decky Loader and Millennium use the same switch.
 
 - **Restart Steam once** after installing or updating, so it sees the file.
-  The settings app's Steam page shows the tab's status.
+  The settings app's Menu & overlay page shows the tab's status.
 - The agent creates the file and removes it again when you turn the tab off or
   uninstall (only if it made it). Turn *Turn on Steam's DevTools port* off if
   Decky, Millennium or similar manage it.
