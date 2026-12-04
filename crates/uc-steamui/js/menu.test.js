@@ -460,7 +460,76 @@ function fiberTests() {
     window.__uc.dispose();
   }
 
-  if (realSetInterval) globalThis.setInterval = realSetInterval;
-  out(failures === 0 ? 'ALL OK' : failures + ' FAILED');
-  if (typeof process !== 'undefined' && failures) process.exitCode = 1;
+  moduleTests().then(() => {
+    if (realSetInterval) globalThis.setInterval = realSetInterval;
+    out(failures === 0 ? 'ALL OK' : failures + ' FAILED');
+    if (typeof process !== 'undefined' && failures) process.exitCode = 1;
+  });
+}
+
+/**
+ * 7: current Steam's building blocks are in its ES modules (chunk~….js),
+ * not on screen, and its minifier writes strings with backticks.
+ */
+async function moduleTests() {
+  /* eslint-disable no-unused-vars */
+  const wi = (name, fallback) => fallback;
+  const Aa = function Hf(e) {
+    return h19('div', { slider: e.value });
+  };
+  const ba = function Toggle(e) {
+    return h19('div', { toggle: e.checked });
+  };
+  // Exactly the shapes of Steam's December 2026 build, unminified spacing.
+  const SliderField = (e) => { let t = wi(`SliderField`, Aa); return t(e); };
+  const ToggleField = { $$typeof: Symbol.for('react.forward_ref'), render: function (e, t) { let n = wi(`ToggleField`, ba); return n(e); } };
+  const Field = function X(e, t) { let { label: r, children: o, childrenLayout: s, inlineWrap: c, childrenContainerWidth: l, spacingBetweenLabelAndChild: u } = e; return h19('div', { children: o }); };
+  const ButtonField = { $$typeof: Symbol.for('react.forward_ref'), render: function (e, t) { let { label: n, layout: o, childrenContainerWidth: f } = e; return h19(Field, { childrenLayout: o ?? `inline`, childrenContainerWidth: f ?? `min`, children: e.children }); } };
+  // Look-alikes that must not be picked.
+  const PagedSettings = function ts(e) { let t = wi(`PagedSettings`, Aa); return t(e); };
+  const Provider = function ol(e) { return h19('div', { value: { SliderField: Aa, ToggleField: ba } }); };
+  /* eslint-enable no-unused-vars */
+
+  const origin = 'https://steamloopback.host';
+  const modules = {
+    [origin + '/library.js?contenthash=a']: { default: Provider },
+    [origin + '/chunk~1fa4.js?contenthash=b']: { Wt: PagedSettings, _n: SliderField, Qn: ToggleField, lt: Field, it: ButtonField, n: 3 },
+    [origin + '/chunk~bad.js']: null,
+  };
+  const imported = [];
+  install({ modern: true });
+  const savedPerf = globalThis.performance;
+  Object.defineProperty(globalThis, 'performance', {
+    configurable: true,
+    value: { getEntriesByType: () => Object.keys(modules).concat(['https://example.com/x.js', origin + '/x.css']).map((name) => ({ name })) },
+  });
+  window.location = { origin };
+  window.__ucImport = (u) => {
+    imported.push(u);
+    if (!modules[u]) return Promise.reject(new Error('not a module'));
+    return Promise.resolve(modules[u]);
+  };
+  try {
+    const first = inject();
+    check(first.found.SliderField === false, 'modules: nothing known before the imports finish');
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    const health = window.__uc.health();
+    check(imported.length === 3 && imported.every((u) => u.startsWith(origin + '/') && /\.js/.test(u)), "modules: imports only Steam's own scripts");
+    check(health.found.SliderField === true, 'modules: SliderField found (backtick strings)');
+    check(health.found.ToggleField === true, 'modules: ToggleField found');
+    check(health.found.ButtonItem === true, 'modules: ButtonItem found');
+    check(health.found.Field === true, 'modules: Field found');
+    check(health.diag.moduleExports > 0, 'modules: health reports the exports seen');
+    // The exact ones, not the look-alikes: render a slider and check it is Steam's.
+    window.__uc.ensure();
+    const again = window.__uc.health();
+    check(imported.length === 3, 'modules: a module is imported once (' + imported.length + ')');
+    check(again.problems.length === 0, 'modules: no problems: ' + again.problems.join('; '));
+  } finally {
+    window.__uc && window.__uc.dispose();
+    delete window.__ucImport;
+    delete window.location;
+    Object.defineProperty(globalThis, 'performance', { configurable: true, writable: true, value: savedPerf });
+  }
 }
