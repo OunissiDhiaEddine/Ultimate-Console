@@ -266,6 +266,8 @@
       if (found.length) esmExports = esmExports.concat(found);
       uc.diag.modules = esmSeen.size;
       uc.diag.moduleExports = esmExports.length;
+      // Replaced or disposed meanwhile: don't hook in again.
+      if (uc.disposed) return;
       try {
         ensure();
       } catch (e) {
@@ -946,6 +948,7 @@
   }
 
   function dispose() {
+    uc.disposed = true;
     for (const t of uc.timers) clearInterval(t);
     for (const u of uc.undo.reverse()) {
       try {
