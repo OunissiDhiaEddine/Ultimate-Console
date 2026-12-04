@@ -195,6 +195,87 @@
     return out;
   }
 
+  // ------------------------------------------------ ES modules (current Steam)
+
+  /**
+   * Exports of Steam's own ES modules. Current Steam loads `library.js` and
+   * its `chunk~….js` files as ES modules, so nothing is in a webpack cache;
+   * but `import()` of a module that is already loaded hands back its
+   * namespace (the same instances, nothing runs again). That reaches Steam's
+   * building blocks (SliderField …) even when none is on screen, which the
+   * fiber walk can't. Filled in the background; `ensure` picks it up.
+   */
+  let esmExports = [];
+  const esmSeen = new Set();
+  let esmBusy = false;
+  let esmRounds = 0;
+
+  /** URLs of the scripts Steam has loaded from its own origin. */
+  function steamModuleUrls() {
+    const urls = new Set();
+    const origin = window.location && window.location.origin;
+    const mine = (u) => typeof u === 'string' && !!origin && u.startsWith(origin + '/') && /\.m?js(\?|#|$)/.test(u);
+    try {
+      for (const e of window.performance.getEntriesByType('resource')) if (mine(e.name)) urls.add(e.name);
+    } catch (e) {
+      /* no resource timing */
+    }
+    try {
+      for (const el of document.querySelectorAll('script[type="module"][src], link[rel="modulepreload"][href]')) {
+        const u = el.src || el.href;
+        if (mine(u)) urls.add(u);
+      }
+    } catch (e) {
+      /* no DOM */
+    }
+    return Array.from(urls);
+  }
+
+  /** Imports every Steam module not looked at yet and keeps its exports. */
+  function loadModuleExports() {
+    if (esmBusy) return;
+    const load = typeof window.__ucImport === 'function' ? window.__ucImport : (u) => import(u);
+    const todo = steamModuleUrls().filter((u) => !esmSeen.has(u));
+    if (!todo.length) return;
+    esmBusy = true;
+    esmRounds++;
+    for (const u of todo) esmSeen.add(u);
+    const found = [];
+    Promise.all(
+      todo.map((u) =>
+        Promise.resolve()
+          .then(() => load(u))
+          .then((ns) => {
+            if (!ns) return;
+            for (const k of Object.keys(ns)) {
+              let v;
+              try {
+                v = ns[k];
+              } catch (e) {
+                continue;
+              }
+              if (v && (typeof v === 'object' || typeof v === 'function')) found.push(v);
+            }
+          })
+          .catch(() => {
+            /* not a module, or one that fails on its own: skip it */
+          }),
+      ),
+    ).then(() => {
+      esmBusy = false;
+      if (found.length) esmExports = esmExports.concat(found);
+      uc.diag.modules = esmSeen.size;
+      uc.diag.moduleExports = esmExports.length;
+      // Replaced or disposed meanwhile: don't hook in again.
+      if (uc.disposed) return;
+      try {
+        ensure();
+      } catch (e) {
+        problem('looking at Steam modules failed', e);
+      }
+    });
+  }
+
   function findIn(list, pred) {
     for (const e of list) {
       try {
@@ -380,9 +461,21 @@
 
   /** Steam's UI pieces, found by marker strings in their source. */
   const K = {};
-  const looks = (name) => (e) => {
-    const s = componentSource(e);
-    return s.includes(name + ',fallback') || (s.includes('"' + name + '"') && s.includes('fallback'));
+  // Steam's minifier has used "…" and now `…` for string literals.
+  const Q = '["\'`]';
+  /**
+   * Steam's themable wrappers: `…("SliderField",fallback…` in older builds,
+   * `e=>{let t=wi(`SliderField`,Aa);return …}` in current ones.
+   */
+  const looks = (name) => {
+    const quoted = new RegExp(Q + name + Q);
+    const wrapper = new RegExp('\\(\\s*' + Q + name + Q + '\\s*,');
+    return (e) => {
+      const s = componentSource(e);
+      if (s.includes(name + ',fallback')) return true;
+      if (!quoted.test(s)) return false;
+      return s.includes('fallback') || wrapper.test(s.slice(0, 200));
+    };
   };
   const KIT = {
     // A forwardRef object in React 18 builds, a plain function in React 19
@@ -391,16 +484,21 @@
     // tells it apart from components that only pass `flow-children` on.
     Focusable: (e) => {
       const s = componentSource(e);
-      if (!s.includes('"flow-children"') || !s.includes('onActivate') || !s.includes('focusClassName')) return false;
+      if (!new RegExp(Q + 'flow-children' + Q).test(s) || !s.includes('onActivate') || !s.includes('focusClassName')) return false;
       if (typeof e === 'object') return true;
-      return /\{\s*"flow-children"\s*:\s*[A-Za-z_$][\w$]*\s*,\s*onActivate\s*:\s*[A-Za-z_$]/.test(s.slice(0, 600));
+      return new RegExp('\\{\\s*' + Q + 'flow-children' + Q + '\\s*:\\s*[A-Za-z_$][\\w$]*\\s*,\\s*onActivate\\s*:\\s*[A-Za-z_$]').test(s.slice(0, 600));
     },
     SliderField: looks('SliderField'),
     ToggleField: looks('ToggleField'),
-    ButtonItem: (e) => looks('ButtonField')(e) || componentSource(e).includes('childrenContainerWidth:"min"'),
+    // ButtonField: `childrenContainerWidth:"min"`, now `childrenContainerWidth:f??`min``.
+    ButtonItem: (e) => looks('ButtonField')(e) || new RegExp('childrenContainerWidth\\s*:\\s*(?:[\\w$]+\\s*\\?\\?\\s*)?' + Q + 'min' + Q).test(componentSource(e)),
+    // Field: older builds say "shift-children-below" in it; current ones
+    // only pass `shift-children-below` on, so it is known by its props:
+    // `function X(e,t){let{…,childrenContainerWidth:l,spacingBetweenLabelAndChild:u,…}=e`.
     Field: (e) => {
       const s = componentSource(e);
-      return s.includes('"shift-children-below"') || /[^A-Za-z]Field,fallback/.test(s);
+      if (s.includes('"shift-children-below"') || /[^A-Za-z]Field,fallback/.test(s)) return true;
+      return /^function\s*[\w$]*\s*\(\s*[\w$]+\s*,\s*[\w$]+\s*\)\s*\{\s*let\s*\{[^}]*\bchildrenContainerWidth\s*:[^}]*\bspacingBetweenLabelAndChild\s*:/.test(s.slice(0, 600));
     },
   };
 
@@ -773,10 +871,13 @@
    */
   function ensure() {
     tries++;
-    const exportsList = allExports();
+    const exportsList = allExports().concat(esmExports);
     const missingKit = Object.keys(KIT).some((k) => !K[k]);
     const wantScan = !uc.patched ? tries % 2 === 1 : tries % 5 === 0 || (missingKit && tries % 20 === 0);
     const holders = wantScan ? scanFibers() : [];
+    // Steam's modules: once at the start, then now and then (Big Picture
+    // loads more of them) while a building block is still missing.
+    if (!wpRequire && (esmRounds === 0 || (missingKit && tries % 10 === 0 && esmRounds < 30))) loadModuleExports();
     if (kitCount !== exportsList.length + fiberTypes.length) {
       kitCount = exportsList.length + fiberTypes.length;
       resolveKit(exportsList.concat(fiberTypes));
@@ -847,6 +948,7 @@
   }
 
   function dispose() {
+    uc.disposed = true;
     for (const t of uc.timers) clearInterval(t);
     for (const u of uc.undo.reverse()) {
       try {
