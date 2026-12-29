@@ -8,7 +8,6 @@
   --accent: #34d27b;
   --accent-2: #3ab8ff;
   --accent-3: #a77bff;
-  --coffee: #ffdd00;
   --radius: 16px;
   --shadow: 0 20px 60px -20px rgba(0, 0, 0, 0.7);
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
@@ -98,8 +97,6 @@ h2 kbd, h3 kbd { font-size: 0.6em; vertical-align: 0.35em; }
 .btn-primary:hover { box-shadow: 0 12px 36px -8px rgba(52, 210, 123, 0.8); }
 .btn-ghost { color: var(--text); border-color: var(--line); background: rgba(255, 255, 255, 0.03); }
 .btn-ghost:hover { border-color: #3a4a62; background: rgba(255, 255, 255, 0.06); }
-.btn-coffee { color: #1a1300; background: var(--coffee); box-shadow: 0 8px 30px -8px rgba(255, 221, 0, 0.5); white-space: nowrap; }
-.btn-coffee:hover { box-shadow: 0 12px 36px -8px rgba(255, 221, 0, 0.7); }
 
 /* ---------- Hero ---------- */
 .hero { position: relative; padding: 72px 0 88px; overflow: hidden; }
@@ -299,23 +296,6 @@ h2 kbd, h3 kbd { font-size: 0.6em; vertical-align: 0.35em; }
 .faq details[open] summary::after { transform: rotate(45deg); color: var(--accent); }
 .faq details p { padding: 0 22px 18px; margin: 0; color: #c3ccd9; }
 .more { margin-top: 26px; color: var(--muted); }
-
-/* Support */
-.support-section { padding-top: 40px; }
-.support {
-  display: flex; align-items: center; gap: 32px; padding: 40px; border-radius: 22px;
-  background: radial-gradient(circle at 10% 20%, rgba(255, 221, 0, 0.14), transparent 50%), var(--panel);
-  border: 1px solid rgba(255, 221, 0, 0.25);
-}
-.support h2 { font-size: 1.9rem; margin-bottom: 6px; }
-.support p { color: #c3ccd9; margin: 0; }
-.support-copy { flex: 1; }
-.coffee { position: relative; flex: none; width: 76px; height: 76px; color: var(--coffee); }
-.coffee svg { width: 100%; height: 100%; }
-.steam { position: absolute; bottom: 62%; width: 6px; height: 20px; border-radius: 3px; background: rgba(255, 255, 255, 0.5); filter: blur(1.5px); animation: steam 2.4s ease-in infinite; opacity: 0; }
-.s1 { left: 24%; } .s2 { left: 40%; animation-delay: 0.8s; } .s3 { left: 56%; animation-delay: 1.6s; }
-@keyframes steam { 0% { transform: translateY(6px) scaleY(0.6); opacity: 0; } 40% { opacity: 0.8; } 100% { transform: translateY(-22px) scaleY(1.2); opacity: 0; } }
-@media (max-width: 700px) { .support { flex-direction: column; text-align: center; padding: 32px 24px; } }
 
 /* Footer */
 .footer { border-top: 1px solid var(--line); padding: 36px 0 48px; }
